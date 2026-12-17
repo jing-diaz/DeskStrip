@@ -1,0 +1,15 @@
+.venv/
+dist/
+__pycache__/
+vosk-model*/
+diagnostics.json
+sensevoice/
+runtime/
+.ruff_cache/
+.pytest_cache/
+*.pyc
+*.zip
+*.log
+*-report.txt
+agent-status.json
+.env*
