@@ -23,6 +23,7 @@ import paste
 import profiles
 import touch
 import voice
+from agenda_ui import Schedule
 from device import Quake, hid, packet
 
 
@@ -152,6 +153,7 @@ class Desk(QWidget):
         self.guard_until = 0
         self.confirm_name = ""
         self.result.connect(self.finish)
+        self.schedule = Schedule(self)
         self.sample()
         self.clock = QTimer(self, timeout=self.sample)
         self.clock.start(1000)
@@ -160,7 +162,13 @@ class Desk(QWidget):
         if preview:
             self.hw.status = "预览模式"
 
+    def refresh_sound(self):
+        self.output_muted = dashboard.output_muted()
+        self.update()
+
     def sample(self):
+        self.schedule.tick()
+        self.output_muted = dashboard.output_muted()
         if self.warm and not self.warm.device.active:
             if self.stream:
                 self.cancel_recording()
@@ -1070,6 +1078,7 @@ class Desk(QWidget):
                 return
             if row == 3:
                 dashboard.volume(1)
+                QTimer.singleShot(100, self.refresh_sound)
             elif not self.stream and not self.busy:
                 self.disarm()
                 self.clear_dial()
@@ -1153,20 +1162,20 @@ class Desk(QWidget):
                 self.weather_text = "点击设置天气"
                 if self.city:
                     self.fetch_weather()
+        elif action == "sources":
+            self.schedule.manage()
+        elif action == "all_events":
+            self.schedule.show_all()
         elif action == "agenda":
-            text, ok = QInputDialog.getMultiLineText(
-                self,
-                "今日日程",
-                "每行一项，面板显示前三项",
-                chr(10).join(self.agenda()),
-            )
-            if ok:
-                self.settings.setValue("agendaDay", datetime.now().date().isoformat())
-                self.settings.setValue("agendaText", text.strip())
+            if 0 <= i < len(self.schedule.rows):
+                self.schedule.detail(self.schedule.rows[i])
+            else:
+                self.schedule.edit()
         elif action == "control":
             row, k = i
             if row == 0:
                 dashboard.volume(k)
+                QTimer.singleShot(100, self.refresh_sound)
             elif self.hw.ready:
                 self.setting(
                     5 if row == 1 else 6, (64, 128, 191, 255)[k] if row == 1 else k

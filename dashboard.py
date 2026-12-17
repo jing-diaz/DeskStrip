@@ -2,12 +2,14 @@ import ctypes
 import sys
 import time
 from datetime import datetime
+from uuid import UUID
 
 import requests
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 
 import profiles
+from agenda import CAPACITY
 from touch import RAIL
 
 SCALE = RAIL / 1920
@@ -81,6 +83,55 @@ def weather(city):
     )
 
 
+def output_muted():
+    """Read the current Windows multimedia endpoint. Qt initializes COM on the UI thread."""
+    if sys.platform != "win32":
+        return None
+
+    ptr = ctypes.c_void_p
+
+    def guid(value):
+        return (ctypes.c_byte * 16).from_buffer_copy(UUID(value).bytes_le)
+
+    def method(obj, slot, *args):
+        table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ptr))).contents
+        return ctypes.WINFUNCTYPE(ctypes.c_long, ptr, *args)(table[slot])
+
+    devices, endpoint, volume_api = ptr(), ptr(), ptr()
+    try:
+        create = ctypes.windll.ole32.CoCreateInstance
+        if create(
+            guid("bcde0395-e52f-467c-8e3d-c4579291692e"),
+            None,
+            1,
+            guid("a95664d2-9614-4f35-a746-de8db63617e6"),
+            ctypes.byref(devices),
+        ):
+            return None
+        # IMMDeviceEnumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)
+        if method(devices, 4, ctypes.c_int, ctypes.c_int, ptr)(
+            devices, 0, 1, ctypes.byref(endpoint)
+        ):
+            return None
+        # IMMDevice.Activate(IAudioEndpointVolume)
+        if method(endpoint, 3, ptr, ctypes.c_ulong, ptr, ptr)(
+            endpoint,
+            guid("5cdf2c82-841e-4546-9722-0cf74078229a"),
+            1,
+            None,
+            ctypes.byref(volume_api),
+        ):
+            return None
+        muted = ctypes.c_int()
+        if not method(volume_api, 15, ptr)(volume_api, ctypes.byref(muted)):
+            return bool(muted.value)
+    finally:
+        for obj in (volume_api, endpoint, devices):
+            if obj:
+                method(obj, 2)(obj)
+    return None
+
+
 def volume(index):
     if sys.platform != "win32":
         return
@@ -101,7 +152,11 @@ def actions(page):
         yield (1420, 100, 470, 235), "mic", 0
         yield (1420, 340, 470, 125), "cancel", 0
     elif page == 0:
-        yield (465, 231, 920, 228), "agenda", 0
+        yield (465, 63, 696, 64), "all_events", 0
+        yield (1161, 63, 132, 64), "sources", 0
+        yield (1293, 63, 92, 64), "agenda", -1
+        for i in range(CAPACITY):
+            yield (465, 127 + i * 57, 920, 57), "agenda", i
         yield (1420, 105, 480, 254), "focus", 0
         yield (1420, 368, 480, 92), "reset", 0
     else:
@@ -146,15 +201,40 @@ def paint(d):
         p.setPen(QPen(QColor(c), w, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(int(x), int(y), int(a), int(b))
 
+    def sound_button(rect):
+        x, y, w, h = rect
+        muted = d.output_muted
+        color = AMBER if muted else MINT if muted is False else MUTED
+        box(rect, "#422e26" if muted else "#173839" if muted is False else PANEL)
+        p.save()
+        p.translate(x + w / 2, y + h / 2 - 17)
+        speaker = QPainterPath()
+        speaker.moveTo(-25, -8)
+        for point in ((-15, -8), (-3, -19), (-3, 19), (-15, 8), (-25, 8)):
+            speaker.lineTo(*point)
+        p.fillPath(speaker, QColor(color))
+        if muted:
+            line(8, -8, 24, 8, color, 4)
+            line(8, 8, 24, -8, color, 4)
+        elif muted is False:
+            p.setPen(QPen(QColor(color), 4, Qt.SolidLine, Qt.RoundCap))
+            for r in (13, 23):
+                p.drawArc(QRectF(-r, -r, 2 * r, 2 * r), -42 * 16, 84 * 16)
+        else:
+            label(3, -20, 28, 40, "?", 28, color, True, True)
+        p.restore()
+        title = "已静音" if muted else "声音开启" if muted is False else "切换静音"
+        label(x, y + h / 2 + 7, w, 40, title, 25, color, True, True)
+
     now = datetime.now()
-    sky = QLinearGradient(0, 0, 0, 355)
+    sky = QLinearGradient(0, 0, 0, 480)
     sky.setColorAt(0, QColor("#142d39"))
     sky.setColorAt(1, QColor("#5a9891"))
-    p.fillRect(0, 0, 435, 355, sky)
-    box((303, 202, 82, 82), AMBER, 41)
+    p.fillRect(0, 0, 435, 480, sky)
+    box((303, 245, 82, 82), AMBER, 41)
     for j, col in enumerate(("#3a656d", "#254c57", "#17353f", "#10262f")):
         path = QPainterPath()
-        path.moveTo(0, 355)
+        path.moveTo(0, 480)
         for x, y in enumerate(
             (
                 (262, 225, 238, 275, 254, 232, 247, 207),
@@ -163,9 +243,15 @@ def paint(d):
                 (300, 310, 287, 301, 319, 298, 304, 275),
             )[j]
         ):
-            path.lineTo(min(435, x * 63), y)
-        path.lineTo(435, 355)
+            path.lineTo(min(435, x * 63), y + 52)
+        path.lineTo(435, 480)
         p.fillPath(path, QColor(col))
+    shade = QLinearGradient(0, 0, 0, 480)
+    shade.setColorAt(0.38, QColor("#550d181e"))
+    shade.setColorAt(0.57, QColor("#000d181e"))
+    shade.setColorAt(0.76, QColor("#990d181e"))
+    shade.setColorAt(1, QColor("#ba0d181e"))
+    p.fillRect(0, 0, 435, 480, shade)
     label(
         32,
         14,
@@ -179,10 +265,10 @@ def paint(d):
     label(24, 51, 408, 124, now.strftime("%H:%M"), 112, WHITE, True)
     label(32, 167, 380, 45, d.weather_text, 26, MINT)
     if d.city:
-        label(30, 208, 380, 31, "Open-Meteo", 18, MUTED)
+        label(32, 210, 380, 31, "Open-Meteo", 18, WHITE)
     if d.weather_details:
         for i, detail in enumerate(d.weather_details):
-            label(27, 357 + 54 * i, 400, 54, detail, 26, WHITE if not i else MINT, True)
+            label(32, 354 + 52 * i, 387, 52, detail, 26, WHITE if not i else MINT, True)
     else:
         label(
             28,
@@ -370,24 +456,75 @@ def paint(d):
                     MUTED,
                 )
     elif d.page == 0:
+        schedule = d.schedule
         for i, (name, val) in enumerate([("CPU", d.cpu[-1]), ("内存", d.mem)]):
-            x = 466 + 465 * i
-            box((x, 24, 449, 188), PANEL)
-            label(x + 26, 41, 152, 60, name, 30, MUTED)
-            label(x + 186, 38, 245, 84, f"{val:.0f}%", 56, WHITE, True, True)
-            line(x + 30, 166, x + 411, 166, "#354c54", 13)
+            x = 473 + i * 318
+            label(x, 8, 145, 50, f"{name}  {val:.0f}%", 23, MUTED)
+            line(x + 148, 34, x + 274, 34, PANEL, 7)
             if val:
-                line(
-                    x + 30,
-                    166,
-                    x + 30 + 381 * val / 100,
-                    166,
-                    MINT if not i else AMBER,
-                    13,
-                )
-        label(475, 230, 900, 60, "今日日程    ＋", 30, MINT, True)
-        for i, item in enumerate(d.agenda()[:3] or ["点击添加今天的安排"]):
-            label(477, 289 + i * 56, 890, 55, item, 31)
+                line(x + 148, 34, x + 148 + 1.26 * val, 34, MINT if not i else AMBER, 7)
+        failed = schedule.locked or any(
+            not s.startswith(("已同步", "同步中", "授权中"))
+            for s in schedule.status.values()
+        )
+        status = (
+            "同步异常"
+            if failed
+            else "同步中"
+            if schedule.running
+            else "已同步"
+            if schedule.sources
+            else "本地"
+        )
+        label(1180, 8, 200, 50, status, 22, AMBER if failed else MUTED, False, True)
+        line(470, 62, 1380, 62, PANEL, 2)
+        label(473, 63, 290, 64, f"今日日程  {len(schedule.events)}  ›", 30, WHITE, True)
+        upcoming = next(
+            (e for e in schedule.events if not e.all_day and e.start > now), None
+        )
+        if upcoming:
+            minutes = int((upcoming.start - now).total_seconds() + 59) // 60
+            label(780, 63, 365, 64, f"下一项 · {max(1, minutes)} 分钟后", 23, AMBER)
+        label(1161, 63, 132, 64, "⚙ 来源", 24, MUTED, False, True)
+        label(1293, 63, 92, 64, "＋", 34, MINT, True, True)
+        if not schedule.rows:
+            label(475, 127, 890, 57, "点击添加今天的安排", 28, MUTED)
+        for i, e in enumerate(schedule.rows):
+            y = 127 + i * 57
+            active = not e.all_day and e.start <= now < e.end
+            past = e.end <= now
+            if active:
+                box((465, y + 1, 920, 55), "#173839", 13)
+            color = MUTED if past else MINT if active else WHITE
+            label(
+                480,
+                y,
+                114,
+                57,
+                "全天" if e.all_day else e.start.strftime("%H:%M"),
+                26,
+                color,
+                active,
+            )
+            box(
+                (596, y + 23, 10, 10),
+                MUTED
+                if past
+                else e.color or (MINT if active else AMBER if e.url else "#77d2f7"),
+                5,
+            )
+            label(626, y, 535, 57, e.title, 27, color, active)
+            label(
+                1170,
+                y,
+                207,
+                57,
+                ("入会 · " if e.url else "") + e.source,
+                22,
+                MINT if active else MUTED,
+                False,
+                True,
+            )
         label(1420, 0, 355, 95, "专注计时", 34, WHITE, True)
         box((1420, 103, 462, 247), PANEL)
         label(
@@ -413,6 +550,9 @@ def paint(d):
             x, y, w, h = rect
             if action == "control":
                 row, k = i
+                if (row, k) == (0, 1):
+                    sound_button(rect)
+                    continue
                 selected = d.chosen.get(row) == k
                 box(rect, MINT if selected else PANEL)
                 label(
@@ -432,11 +572,10 @@ def paint(d):
         if not d.hw.ready:
             label(470, 444, 970, 32, "旋钮未连接，亮度和灯效不可用", 23, AMBER)
     p.setTransform(d.canvas_transform())
-    for i, (n, title) in enumerate((*TABS, (-1, "静音"))):
+    for i, (n, title) in enumerate(TABS):
         rect = (RAIL + 8, 10 + 116 * i, 170, 110)
         active = n == d.page
-        box(rect, MINT if active else PANEL if i < 3 else "#392d28")
-        label(
-            *rect, title, 32, DARK if active else WHITE if i < 3 else AMBER, True, True
-        )
+        box(rect, MINT if active else PANEL)
+        label(*rect, title, 32, DARK if active else WHITE, True, True)
+    sound_button((RAIL + 8, 358, 170, 110))
     p.end()

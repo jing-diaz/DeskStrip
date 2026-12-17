@@ -4,3 +4,9 @@ hidapi==0.16.0
 sounddevice==0.5.6
 sherpa-onnx==2.0.4
 requests>=2.32,<3
+recurring-ical-events>=3.4,<4
+icalendar>=6,<8
+tzlocal>=5,<6
+tzdata
+msal>=1.31,<2
+pywin32>=306; sys_platform == "win32"
